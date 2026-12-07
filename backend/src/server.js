@@ -1,10 +1,23 @@
 
 require("dotenv").config();
 
+// ================= JWT CONFIG =================
+if (
+  !process.env.JWT_SECRET ||
+  process.env.JWT_SECRET.length < 64
+) {
+  console.error("Invalid JWT_SECRET");
+  process.exit(1);
+}
+
 const express = require("express");
 const cors = require("cors");
 const http = require("http");
 const mongoose = require("mongoose");
+
+// ================= AUTH =================
+const authRoutes = require("./routes/authRoutes");
+const { protect } = require("./middleware/authMiddleware");
 
 // ================= MONGODB =================
 const connectDatabase = require("./config/database");
@@ -24,6 +37,9 @@ const server = http.createServer(app);
 
 app.use(cors());
 app.use(express.json());
+
+// ================= AUTH API =================
+app.use("/api/auth", authRoutes);
 
 // ================= TRANG CHU =================
 app.get("/", (req, res) => {
@@ -336,10 +352,12 @@ async function controlDevices(req, res) {
   }
 }
 
-// API dieu khien chinh
+// ================= CONTROL API =================
+
+// Tam thoi giu tuong thich Mobile cu.
+// Se them protect sau khi Mobile ho tro JWT.
 app.post("/api/control", controlDevices);
 
-// Tuong thich API cu
 app.post("/api/devices/command", controlDevices);
 
 // ================= API KHONG TON TAI =================
@@ -363,6 +381,14 @@ async function startServer() {
       console.log("==============================");
       console.log("SMART HOME BACKEND");
       console.log(`Server: http://localhost:${PORT}`);
+      console.log("Authentication: Enabled");
+      console.log("==============================");
+
+      console.log("AUTH API:");
+      console.log("POST /api/auth/register");
+      console.log("POST /api/auth/login");
+      console.log("GET  /api/auth/profile");
+
       console.log("==============================");
     });
 
