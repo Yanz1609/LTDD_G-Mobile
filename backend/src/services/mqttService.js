@@ -7,18 +7,21 @@ const SensorData = require("../models/SensorData");
 
 let mqttClient = null;
 let latestSensorData = null;
+let latestDeviceState = null;
 
-// =====================================
-// 1. KET NOI MQTT
-// =====================================
+// ================= KET NOI MQTT =================
 function connectMQTT() {
   const broker =
     process.env.MQTT_BROKER ||
-    "mqtt://broker.hivemq.com:1883";
+    "mqtt://broker.emqx.io:1883";
 
   const sensorTopic =
     process.env.MQTT_TOPIC_SENSOR ||
-    "smarthome/demo205/sensors";
+    "khanh-iot/esp32/dht22/104087";
+
+  const stateTopic =
+    process.env.MQTT_TOPIC_STATE ||
+    "khanh-iot/esp32/dht22/104087/state";
 
   const clientId =
     "SmartHomeBackend-" +
@@ -30,55 +33,80 @@ function connectMQTT() {
     connectTimeout: 15000,
   });
 
-  // =====================================
-  // 2. KET NOI THANH CONG
-  // =====================================
+  // ================= KET NOI THANH CONG =================
   mqttClient.on("connect", () => {
     console.log("MQTT Backend da ket noi!");
 
-    mqttClient.subscribe(sensorTopic, (err) => {
-      if (err) {
-        console.error("Loi subscribe:", err.message);
-      } else {
-        console.log("Dang nghe topic:", sensorTopic);
+    mqttClient.subscribe(
+      [sensorTopic, stateTopic],
+      (err) => {
+        if (err) {
+          console.error("Loi subscribe:", err.message);
+        } else {
+          console.log("Sensor topic:", sensorTopic);
+          console.log("State topic:", stateTopic);
+        }
       }
-    });
+    );
   });
 
-  // =====================================
-  // 3. NHAN DU LIEU TU ESP32
-  // =====================================
+  // ================= NHAN DU LIEU =================
   mqttClient.on("message", async (topic, message) => {
-    if (topic !== sensorTopic) return;
-
     try {
       const data = JSON.parse(message.toString());
 
-      // Kiem tra du lieu
+      if (!data || typeof data !== "object") {
+        return;
+      }
+
+      // ================= TRANG THAI THIET BI =================
+      if (topic === stateTopic) {
+        const state = parseDeviceState(data);
+
+        if (!state) {
+          console.log("Trang thai thiet bi khong hop le!");
+          return;
+        }
+
+        latestDeviceState = state;
+
+        console.log("============================");
+        console.log("TRANG THAI THIET BI");
+        console.log(latestDeviceState);
+        console.log("============================");
+
+        return;
+      }
+
+      // ================= DU LIEU CAM BIEN =================
+      if (topic !== sensorTopic) return;
+
       if (
-        typeof data.temperature !== "number" ||
         !Number.isFinite(data.temperature) ||
-        typeof data.humidity !== "number" ||
         !Number.isFinite(data.humidity) ||
         data.humidity < 0 ||
-        data.humidity > 100 ||
-        typeof data.motion !== "boolean" ||
-        typeof data.ledRed !== "boolean" ||
-        typeof data.ledGreen !== "boolean" ||
-        !["AUTO", "MANUAL"].includes(data.mode)
+        data.humidity > 100
       ) {
         console.log("Du lieu cam bien khong hop le!");
         return;
       }
 
-      // Cap nhat du lieu moi nhat
+      const state = parseDeviceState(data);
+
+      if (!state) {
+        console.log("Du lieu thiet bi khong hop le!");
+        return;
+      }
+
+      latestDeviceState = state;
+
       latestSensorData = {
         temperature: data.temperature,
         humidity: data.humidity,
-        motion: data.motion,
-        ledRed: data.ledRed,
-        ledGreen: data.ledGreen,
-        mode: data.mode,
+
+        ...state,
+
+        source: data.source || "wokwi-esp32",
         timestamp: new Date().toISOString(),
       };
 
@@ -86,18 +114,11 @@ function connectMQTT() {
       console.log("NHAN DU LIEU TU ESP32");
       console.log(latestSensorData);
 
-      // =====================================
-      // 4. LUU DU LIEU VAO MONGODB
-      // =====================================
+      // ================= LUU MONGODB =================
       if (mongoose.connection.readyState === 1) {
-        const saved = await SensorData.create({
-          temperature: data.temperature,
-          humidity: data.humidity,
-          motion: data.motion,
-          ledRed: data.ledRed,
-          ledGreen: data.ledGreen,
-          mode: data.mode,
-        });
+        const saved = await SensorData.create(
+          latestSensorData
+        );
 
         console.log(
           "Da luu MongoDB:",
@@ -117,9 +138,7 @@ function connectMQTT() {
     }
   });
 
-  // =====================================
-  // 5. XU LY LOI MQTT
-  // =====================================
+  // ================= XU LY LOI =================
   mqttClient.on("error", (error) => {
     console.error("MQTT Error:", error.message);
   });
@@ -133,23 +152,63 @@ function connectMQTT() {
   });
 }
 
-// =====================================
-// 6. LAY DU LIEU MOI NHAT
-// =====================================
-function getLatestSensorData() {
-  return latestSensorData;
+// ================= CHUAN HOA TRANG THAI =================
+function parseDeviceState(data) {
+  const fields = [
+    "livingLight",
+    "bedroomLight",
+    "fan",
+    "door",
+    "security",
+    "autoMode",
+    "motion",
+    "alarm",
+  ];
+
+  for (const field of fields) {
+    if (typeof data[field] !== "boolean") {
+      return null;
+    }
+  }
+
+  return {
+    livingLight: data.livingLight,
+    bedroomLight: data.bedroomLight,
+    fan: data.fan,
+    door: data.door,
+    security: data.security,
+    autoMode: data.autoMode,
+    motion: data.motion,
+    alarm: data.alarm,
+
+    // Tuong thich Backend cu
+    ledRed: data.livingLight,
+    ledGreen: data.bedroomLight,
+    mode: data.autoMode ? "AUTO" : "MANUAL",
+  };
 }
 
-// =====================================
-// 7. KIEM TRA TRANG THAI MQTT
-// =====================================
+// ================= LAY DU LIEU MOI NHAT =================
+function getLatestSensorData() {
+  if (!latestSensorData) return null;
+
+  return {
+    ...latestSensorData,
+    ...latestDeviceState,
+  };
+}
+
+// ================= LAY TRANG THAI THIET BI =================
+function getDeviceState() {
+  return latestDeviceState;
+}
+
+// ================= KIEM TRA MQTT =================
 function getMQTTStatus() {
   return mqttClient?.connected || false;
 }
 
-// =====================================
-// 8. GUI LENH DIEU KHIEN LED
-// =====================================
+// ================= GUI LENH DIEU KHIEN =================
 function sendCommand(command) {
   return new Promise((resolve, reject) => {
     if (!mqttClient || !mqttClient.connected) {
@@ -158,19 +217,72 @@ function sendCommand(command) {
       );
     }
 
+    // Ho tro cac lenh cu
+    const legacyCommands = {
+      AUTO: { autoMode: true },
+      MANUAL: { autoMode: false },
+      RED_ON: { livingLight: true },
+      RED_OFF: { livingLight: false },
+      GREEN_ON: { bedroomLight: true },
+      GREEN_OFF: { bedroomLight: false },
+    };
+
+    if (typeof command === "string") {
+      command = legacyCommands[command];
+    }
+
+    if (
+      !command ||
+      typeof command !== "object" ||
+      Array.isArray(command)
+    ) {
+      return reject(
+        new Error("Lenh dieu khien khong hop le")
+      );
+    }
+
+    const allowedFields = [
+      "livingLight",
+      "bedroomLight",
+      "fan",
+      "door",
+      "security",
+      "autoMode",
+    ];
+
+    const keys = Object.keys(command);
+
+    if (
+      keys.length === 0 ||
+      keys.some(
+        (key) =>
+          !allowedFields.includes(key) ||
+          typeof command[key] !== "boolean"
+      )
+    ) {
+      return reject(
+        new Error("Du lieu dieu khien khong hop le")
+      );
+    }
+
     const topic =
       process.env.MQTT_TOPIC_COMMAND ||
-      "smarthome/demo205/command";
+      "khanh-iot/esp32/dht22/104087/control";
+
+    const payload = JSON.stringify(command);
 
     mqttClient.publish(
       topic,
-      command,
-      { qos: 0, retain: false },
+      payload,
+      {
+        qos: 0,
+        retain: false,
+      },
       (error) => {
         if (error) {
           reject(error);
         } else {
-          console.log("Da gui lenh:", command);
+          console.log("Da gui lenh:", payload);
           resolve();
         }
       }
@@ -178,12 +290,11 @@ function sendCommand(command) {
   });
 }
 
-// =====================================
-// 9. EXPORT
-// =====================================
+// ================= EXPORT =================
 module.exports = {
   connectMQTT,
   getLatestSensorData,
+  getDeviceState,
   getMQTTStatus,
   sendCommand,
 };

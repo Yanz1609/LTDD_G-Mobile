@@ -6,14 +6,15 @@ const cors = require("cors");
 const http = require("http");
 const mongoose = require("mongoose");
 
-// MongoDB
+// ================= MONGODB =================
 const connectDatabase = require("./config/database");
 const SensorData = require("./models/SensorData");
 
-// MQTT
+// ================= MQTT =================
 const {
   connectMQTT,
   getLatestSensorData,
+  getDeviceState,
   getMQTTStatus,
   sendCommand,
 } = require("./services/mqttService");
@@ -24,9 +25,7 @@ const server = http.createServer(app);
 app.use(cors());
 app.use(express.json());
 
-// ==================================
-// 1. API TRANG CHU
-// ==================================
+// ================= TRANG CHU =================
 app.get("/", (req, res) => {
   res.json({
     success: true,
@@ -34,9 +33,7 @@ app.get("/", (req, res) => {
   });
 });
 
-// ==================================
-// 2. API HEALTH
-// ==================================
+// ================= HEALTH =================
 app.get("/api/health", (req, res) => {
   res.json({
     status: "OK",
@@ -47,9 +44,46 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// ==================================
-// 3. API DU LIEU CAM BIEN MOI NHAT
-// ==================================
+// ================= SMART HOME STATUS =================
+app.get("/api/status", (req, res) => {
+  const sensor = getLatestSensorData();
+  const state = getDeviceState();
+
+  const lastUpdate = sensor?.timestamp || null;
+
+  const online =
+    getMQTTStatus() &&
+    lastUpdate !== null &&
+    Date.now() - Date.parse(lastUpdate) < 20000;
+
+  res.json({
+    success: true,
+
+    temperature: sensor?.temperature ?? null,
+    humidity: sensor?.humidity ?? null,
+
+    livingLight: state?.livingLight ?? null,
+    bedroomLight: state?.bedroomLight ?? null,
+    fan: state?.fan ?? null,
+    door: state?.door ?? null,
+    security: state?.security ?? null,
+    autoMode: state?.autoMode ?? null,
+    motion: state?.motion ?? null,
+    alarm: state?.alarm ?? null,
+
+    mode: state?.mode ?? null,
+
+    online,
+    mqttConnected: getMQTTStatus(),
+
+    mongodbConnected:
+      mongoose.connection.readyState === 1,
+
+    lastUpdate,
+  });
+});
+
+// ================= CAM BIEN MOI NHAT =================
 app.get("/api/sensors/latest", (req, res) => {
   const data = getLatestSensorData();
 
@@ -66,9 +100,24 @@ app.get("/api/sensors/latest", (req, res) => {
   });
 });
 
-// ==================================
-// 4. API LICH SU CAM BIEN
-// ==================================
+// ================= TRANG THAI THIET BI =================
+app.get("/api/devices/status", (req, res) => {
+  const state = getDeviceState();
+
+  if (!state) {
+    return res.status(404).json({
+      success: false,
+      message: "Chua co trang thai thiet bi",
+    });
+  }
+
+  res.json({
+    success: true,
+    data: state,
+  });
+});
+
+// ================= LICH SU CAM BIEN =================
 app.get("/api/sensors/history", async (req, res) => {
   try {
     const page = Number(req.query.page || 1);
@@ -108,6 +157,7 @@ app.get("/api/sensors/history", async (req, res) => {
         totalPages: Math.ceil(total / limit),
       },
     });
+
   } catch (error) {
     console.error("Loi lay lich su:", error.message);
 
@@ -118,20 +168,40 @@ app.get("/api/sensors/history", async (req, res) => {
   }
 });
 
-// ==================================
-// 5. API THONG KE CAM BIEN
-// ==================================
+// ================= THONG KE =================
 app.get("/api/sensors/stats", async (req, res) => {
   try {
     const result = await SensorData.aggregate([
       {
         $group: {
           _id: null,
+
           totalRecords: { $sum: 1 },
-          avgTemperature: { $avg: "$temperature" },
-          minTemperature: { $min: "$temperature" },
-          maxTemperature: { $max: "$temperature" },
-          avgHumidity: { $avg: "$humidity" },
+
+          avgTemperature: {
+            $avg: "$temperature",
+          },
+
+          minTemperature: {
+            $min: "$temperature",
+          },
+
+          maxTemperature: {
+            $max: "$temperature",
+          },
+
+          avgHumidity: {
+            $avg: "$humidity",
+          },
+
+          minHumidity: {
+            $min: "$humidity",
+          },
+
+          maxHumidity: {
+            $max: "$humidity",
+          },
+
           motionCount: {
             $sum: {
               $cond: ["$motion", 1, 0],
@@ -149,9 +219,12 @@ app.get("/api/sensors/stats", async (req, res) => {
         minTemperature: null,
         maxTemperature: null,
         avgHumidity: null,
+        minHumidity: null,
+        maxHumidity: null,
         motionCount: 0,
       },
     });
+
   } catch (error) {
     console.error("Loi thong ke:", error.message);
 
@@ -162,26 +235,84 @@ app.get("/api/sensors/stats", async (req, res) => {
   }
 });
 
-// ==================================
-// 6. API DIEU KHIEN LED
-// ==================================
-app.post("/api/devices/command", async (req, res) => {
-  const { command } = req.body || {};
+// ================= DIEU KHIEN THIET BI =================
+async function controlDevices(req, res) {
+  let command = req.body?.command ?? req.body;
 
-  const validCommands = [
-    "AUTO",
-    "MANUAL",
-    "RED_ON",
-    "RED_OFF",
-    "GREEN_ON",
-    "GREEN_OFF",
-  ];
+  // Ho tro lenh cu
+  const legacyCommands = {
+    AUTO: { autoMode: true },
+    MANUAL: { autoMode: false },
 
-  if (!validCommands.includes(command)) {
+    RED_ON: { livingLight: true },
+    RED_OFF: { livingLight: false },
+
+    GREEN_ON: { bedroomLight: true },
+    GREEN_OFF: { bedroomLight: false },
+  };
+
+  if (typeof command === "string") {
+    command = legacyCommands[command];
+  }
+
+  if (
+    !command ||
+    typeof command !== "object" ||
+    Array.isArray(command)
+  ) {
     return res.status(400).json({
       success: false,
-      message: "Lenh khong hop le",
-      validCommands,
+      message: "Lenh dieu khien khong hop le",
+    });
+  }
+
+  const allowedFields = [
+    "livingLight",
+    "bedroomLight",
+    "fan",
+    "door",
+    "security",
+    "autoMode",
+  ];
+
+  const keys = Object.keys(command);
+
+  if (
+    keys.length === 0 ||
+    keys.some(
+      (key) =>
+        !allowedFields.includes(key) ||
+        typeof command[key] !== "boolean"
+    )
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Du lieu dieu khien khong hop le",
+      allowedFields,
+    });
+  }
+
+  // Kiem tra ket noi MQTT
+  if (!getMQTTStatus()) {
+    return res.status(503).json({
+      success: false,
+      message: "MQTT chua ket noi",
+    });
+  }
+
+  // Quat chi dieu khien thu cong trong MANUAL
+  const state = getDeviceState();
+
+  const effectiveAutoMode =
+    command.autoMode ?? state?.autoMode;
+
+  if (
+    typeof command.fan === "boolean" &&
+    effectiveAutoMode !== false
+  ) {
+    return res.status(409).json({
+      success: false,
+      message: "Can chuyen sang MANUAL de dieu khien quat",
     });
   }
 
@@ -192,40 +323,55 @@ app.post("/api/devices/command", async (req, res) => {
       success: true,
       message: "Da gui lenh MQTT",
       command,
+      confirmed: false,
     });
+
   } catch (error) {
+    console.error("Loi dieu khien:", error.message);
+
     res.status(503).json({
       success: false,
       message: error.message,
     });
   }
+}
+
+// API dieu khien chinh
+app.post("/api/control", controlDevices);
+
+// Tuong thich API cu
+app.post("/api/devices/command", controlDevices);
+
+// ================= API KHONG TON TAI =================
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: "API khong ton tai",
+  });
 });
 
-// ==================================
-// 7. KHOI DONG BACKEND
-// ==================================
-const PORT = process.env.PORT || 5000;
+// ================= KHOI DONG SERVER =================
+const PORT = process.env.PORT || 5001;
 
 async function startServer() {
   try {
-    // Ket noi MongoDB truoc
     await connectDatabase();
 
-    // Sau do ket noi MQTT
     connectMQTT();
 
-    // Khoi dong REST API
-    server.listen(PORT, () => {
+    server.listen(PORT, "0.0.0.0", () => {
       console.log("==============================");
       console.log("SMART HOME BACKEND");
       console.log(`Server: http://localhost:${PORT}`);
       console.log("==============================");
     });
+
   } catch (error) {
     console.error(
       "Khong the khoi dong Backend:",
       error.message
     );
+
     process.exit(1);
   }
 }

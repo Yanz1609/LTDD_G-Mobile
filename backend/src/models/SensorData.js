@@ -1,9 +1,9 @@
 
 const mongoose = require("mongoose");
 
-// Dinh nghia cau truc du lieu cam bien
 const sensorDataSchema = new mongoose.Schema(
   {
+    // ================= CAM BIEN =================
     temperature: {
       type: Number,
       required: true,
@@ -16,9 +16,56 @@ const sensorDataSchema = new mongoose.Schema(
 
     motion: {
       type: Boolean,
-      required: true,
+      default: false,
     },
 
+    // ================= DEN =================
+    livingLight: {
+      type: Boolean,
+      default: false,
+    },
+
+    bedroomLight: {
+      type: Boolean,
+      default: false,
+    },
+
+    // ================= QUAT =================
+    fan: {
+      type: Boolean,
+      default: false,
+    },
+
+    // ================= CUA =================
+    door: {
+      type: Boolean,
+      default: false,
+    },
+
+    // ================= AN NINH =================
+    security: {
+      type: Boolean,
+      default: false,
+    },
+
+    alarm: {
+      type: Boolean,
+      default: false,
+    },
+
+    // ================= CHE DO =================
+    autoMode: {
+      type: Boolean,
+      default: true,
+    },
+
+    mode: {
+      type: String,
+      enum: ["AUTO", "MANUAL"],
+      default: "AUTO",
+    },
+
+    // ================= TUONG THICH CODE CU =================
     ledRed: {
       type: Boolean,
       default: false,
@@ -29,10 +76,10 @@ const sensorDataSchema = new mongoose.Schema(
       default: false,
     },
 
-    mode: {
+    // ================= NGUON DU LIEU =================
+    source: {
       type: String,
-      enum: ["AUTO", "MANUAL"],
-      default: "AUTO",
+      default: "wokwi-esp32",
     },
   },
   {
@@ -41,14 +88,13 @@ const sensorDataSchema = new mongoose.Schema(
   }
 );
 
-// Tao index de truy van lich su
+// Index truy van lich su
 sensorDataSchema.index({ createdAt: -1 });
 
-// Tao Mongoose Model
+// Tao Model
 const SensorData = mongoose.model(
   "SensorData",
   sensorDataSchema
 );
 
-// Export Model
 module.exports = SensorData;
